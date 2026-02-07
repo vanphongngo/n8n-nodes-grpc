@@ -261,6 +261,44 @@ function decodeAnyValue(
 }
 
 /**
+ * Convert camelCase string to snake_case
+ * Handles: taskId → task_id, processorType → processor_type
+ * Preserves: already_snake_case → already_snake_case
+ */
+function camelToSnake(str: string): string {
+	// Insert underscore before uppercase letters that follow lowercase letters or digits
+	return str.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+}
+
+/**
+ * Recursively convert all object keys from camelCase to snake_case
+ * Required because proto-loader uses camelCase but protobufjs expects snake_case
+ */
+function convertKeysToSnakeCase(obj: unknown): unknown {
+	if (obj === null || obj === undefined) {
+		return obj;
+	}
+
+	if (Array.isArray(obj)) {
+		return obj.map((item) => convertKeysToSnakeCase(item));
+	}
+
+	if (typeof obj === 'object') {
+		const record = obj as Record<string, unknown>;
+		const result: Record<string, unknown> = {};
+
+		for (const [key, value] of Object.entries(record)) {
+			const snakeKey = camelToSnake(key);
+			result[snakeKey] = convertKeysToSnakeCase(value);
+		}
+
+		return result;
+	}
+
+	return obj;
+}
+
+/**
  * Encode JSON with @type to google.protobuf.Any format
  * Converts { @type: "type.googleapis.com/pkg.Type", ...fields } to { type_url: "...", value: Buffer }
  */
@@ -294,16 +332,27 @@ function encodeAnyValue(
 			// Remove @type from the object before encoding
 			const { '@type': _, ...messageFields } = jsonValue;
 
+			// Convert camelCase keys to snake_case (proto-loader uses camelCase, protobufjs expects snake_case)
+			const snakeCaseFields = convertKeysToSnakeCase(messageFields) as Record<string, unknown>;
+
+			// DEBUG: Log the conversion
+			console.log(`[Any Encoding] Type: ${typeName}`);
+			console.log('[Any Encoding] Original fields (first 500 chars):', JSON.stringify(messageFields).substring(0, 500));
+			console.log('[Any Encoding] Converted fields (first 500 chars):', JSON.stringify(snakeCaseFields).substring(0, 500));
+
 			// Verify the message structure
-			const errMsg = messageType.verify(messageFields);
+			const errMsg = messageType.verify(snakeCaseFields);
 			if (errMsg) {
 				console.error(`Message verification failed for ${typeName}:`, errMsg);
+				console.error('[Any Encoding] Failed fields:', JSON.stringify(snakeCaseFields, null, 2));
 				throw new Error(`Invalid message structure: ${errMsg}`);
 			}
 
 			// Create and encode the message
-			const message = messageType.create(messageFields);
+			const message = messageType.create(snakeCaseFields);
 			const encoded = messageType.encode(message).finish();
+
+			console.log(`[Any Encoding] Successfully encoded ${typeName}, buffer size: ${encoded.length} bytes`);
 
 			return {
 				type_url: typeUrl,
